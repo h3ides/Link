@@ -1,0 +1,26 @@
+# Compiler files
+cache/
+out/
+
+# Commonly ignored directories
+.logs/
+.ignore/
+
+# Ignores development broadcast logs
+/broadcast/
+/broadcast/*/31337/
+/broadcast/**/dry-run/
+
+
+
+# Dotenv file
+.env
+.env.*
+!.env.example
+
+# Generated deployment records
+/broadcast/
+
+# Offchain dependencies and build output
+/offchain/node_modules/
+/offchain/dist/
