@@ -5,13 +5,9 @@ export interface PublicConfig {
     rpcUrl: string;
     chainId: number;
     payLinkAddress: string;
-    networkName: string;
     tokenAddress: string;
     payLinkDeploymentBlock: number;
     explorerTxBaseUrl: string;
-    tokenName: string;
-    tokenSymbol: string;
-    tokenDecimals: number;
 }
 
 export function createPublicConfig(
@@ -44,17 +40,7 @@ export function createPublicConfig(
         throw new Error(
             "PAYLINK_DEPLOYMENT_BLOCK must be a non-negative safe integer",
         );
-    }
-        const tokenDecimals = Number(env.TOKEN_DECIMALS?.trim() || "18");
-
-    if (
-        !Number.isInteger(tokenDecimals) ||
-        tokenDecimals < 0 ||
-        tokenDecimals > 255
-    ) {
-        throw new Error("TOKEN_DECIMALS must be an integer from 0 to 255");
-    }
-    const explorerTxBaseUrl = required("EXPLORER_TX_BASE_URL");
+    }const explorerTxBaseUrl = required("EXPLORER_TX_BASE_URL");
 
     let explorerUrl: URL;
 
@@ -79,11 +65,7 @@ export function createPublicConfig(
         chainId,
         payLinkAddress: getAddress(required("PAYLINK_ADDRESS")),
         tokenAddress: getAddress(required("TOKEN_ADDRESS")),
-        tokenName: env.TOKEN_NAME?.trim() || "Payment token",
-        tokenSymbol: env.TOKEN_SYMBOL?.trim() || "TOKEN",
-        tokenDecimals,
         payLinkDeploymentBlock,
         explorerTxBaseUrl,
-        networkName: required("NETWORK_NAME"),
     });
 }
