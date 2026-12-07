@@ -15,6 +15,7 @@ import {
 import { relayPayment } from "./relayer.js";
 
 const MAX_BODY_BYTES = 16_384;
+const allowedOrigin = process.env.FRONTEND_ORIGIN?.trim();
 
 function sendJson(
     response: import("node:http").ServerResponse,
@@ -27,6 +28,28 @@ function sendJson(
     });
 
     response.end(JSON.stringify(body));
+}
+
+function applyCors(
+    request: import("node:http").IncomingMessage,
+    response: import("node:http").ServerResponse,
+): boolean {
+    const origin = request.headers.origin;
+
+    // Same-origin requests and local Vite proxy requests need no CORS headers.
+    if (!origin) return true;
+
+    // When configured, permit only the exact deployed frontend origin.
+    if (allowedOrigin && origin !== allowedOrigin) return false;
+
+    if (allowedOrigin) {
+        response.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+        response.setHeader("Vary", "Origin");
+        response.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+        response.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    }
+
+    return true;
 }
 
 async function readBody(
@@ -88,6 +111,17 @@ function parseAuthorization(value: unknown): PaymentAuthorization {
 }
 
 const server = createServer(async (request, response) => {
+    if (!applyCors(request, response)) {
+        sendJson(response, 403, { error: "Origin not allowed" });
+        return;
+    }
+
+    if (request.method === "OPTIONS") {
+        response.writeHead(204);
+        response.end();
+        return;
+    }
+
     if (
         request.method !== "POST" ||
         request.url !== "/api/settle"
@@ -133,10 +167,7 @@ const server = createServer(async (request, response) => {
             throw new Error("Signature does not match the payment customer");
         }
 
-        const receipt = await relayPayment(
-            authorization,
-            signature,
-        );
+        const receipt = await relayPayment(authorization, signature);
 
         sendJson(response, 200, {
             transactionHash: receipt.hash,
@@ -150,11 +181,15 @@ const server = createServer(async (request, response) => {
     }
 });
 
-const host = process.env.API_HOST;
-const port = Number(process.env.API_PORT);
+const host = process.env.API_HOST?.trim() || "0.0.0.0";
+const port = Number(process.env.PORT ?? process.env.API_PORT ?? "3001");
 
-if (!host || !Number.isSafeInteger(port) || port < 1 || port > 65535) {
-    throw new Error("Invalid API_HOST or API_PORT configuration");
+if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new Error("Invalid PORT or API_PORT configuration");
+}
+
+if (process.env.NODE_ENV === "production" && !allowedOrigin) {
+    throw new Error("FRONTEND_ORIGIN is required in production");
 }
 
 server.listen(port, host, () => {

@@ -14,6 +14,7 @@ import {
     subscribeToWalletEvents,
 } from "../src/wallet.js";
 import { getCustomerPayments } from "../src/invoiceHistory.js";
+import { loadTokenMetadata } from "../src/tokenMetadata.js";
 
 const config = createPublicConfig({
     RPC_URL: import.meta.env.VITE_RPC_URL,
@@ -24,6 +25,10 @@ const config = createPublicConfig({
         import.meta.env.VITE_PAYLINK_DEPLOYMENT_BLOCK,
     EXPLORER_TX_BASE_URL:
         import.meta.env.VITE_EXPLORER_TX_BASE_URL,
+    NETWORK_NAME: import.meta.env.VITE_NETWORK_NAME,
+    TOKEN_NAME: import.meta.env.VITE_TOKEN_NAME,
+    TOKEN_SYMBOL: import.meta.env.VITE_TOKEN_SYMBOL,
+    TOKEN_DECIMALS: import.meta.env.VITE_TOKEN_DECIMALS,    
 });
 
 const readProvider = new JsonRpcProvider(
@@ -52,10 +57,13 @@ app.innerHTML = `
         <h1>PayLink</h1>
         <h2>Customer dashboard</h2>
 
-        <p>Network: Sepolia (${config.chainId})</p>
+        <p>Network: ${config.networkName} (${config.chainId})</p>
 
         <button id="connect-wallet" type="button">
             Connect wallet
+        </button>
+        <button id="disconnect-wallet" type="button" hidden>
+            Disconnect wallet
         </button>
 
         <p id="wallet-status">Wallet not connected</p>
@@ -123,7 +131,7 @@ app.innerHTML = `
             </div>
 
             <p>
-                History covers the most recent 500 Sepolia blocks.
+                History covers the most recent 500 ${config.networkName} blocks.
             </p>
         </section>
 
@@ -139,7 +147,10 @@ const connectButton =
     document.querySelector<HTMLButtonElement>(
         "#connect-wallet",
     )!;
-
+const disconnectButton =
+    document.querySelector<HTMLButtonElement>(
+        "#disconnect-wallet",
+    )!;
 const walletStatus =
     document.querySelector<HTMLParagraphElement>(
         "#wallet-status",
@@ -199,7 +210,7 @@ let activeWallet:
     Awaited<ReturnType<typeof connectWallet>> | undefined;
 
 let tokenDecimals: number | undefined;
-
+let tokenSymbol = config.tokenSymbol;
 let unsubscribe: (() => void) | undefined;
 
 function showTab(tab: "link" | "history"): void {
@@ -226,6 +237,7 @@ function clearWallet(message: string): void {
     addressElement.textContent = "";
     connectButton.disabled = false;
     connectButton.textContent = "Connect wallet";
+    disconnectButton.hidden = true;
 
     walletStatus.textContent = message;
 
@@ -234,28 +246,16 @@ function clearWallet(message: string): void {
         "Connect your wallet to view your payments.";
 }
 
-async function loadTokenDecimals(): Promise<number> {
-    const token = new Contract(
+async function loadCustomerTokenMetadata() {
+    return loadTokenMetadata(
         config.tokenAddress,
-        ERC20_ABI,
         readProvider,
+        {
+            name: config.tokenName,
+            symbol: config.tokenSymbol,
+            decimals: config.tokenDecimals,
+        },
     );
-
-    const result = await token
-        .getFunction("decimals")
-        .staticCall();
-
-    const decimals = Number(result);
-
-    if (
-        !Number.isInteger(decimals) ||
-        decimals < 0 ||
-        decimals > 255
-    ) {
-        throw new Error("Invalid token decimals returned");
-    }
-
-    return decimals;
 }
 
 function loadCustomerMetadata():
@@ -371,7 +371,7 @@ async function refreshCustomerHistory(): Promise<void> {
 
             appendCell(
                 row,
-                `${formatUnits(payment.amount, tokenDecimals)} mUSD`,
+                `${formatUnits(payment.amount, tokenDecimals)} ${tokenSymbol}`
             );
 
             appendCell(row, payment.status);
@@ -482,15 +482,18 @@ connectButton.addEventListener("click", async () => {
 
         activeWallet = await connectWallet(config);
 
-        tokenDecimals = await loadTokenDecimals();
+        const metadata = await loadCustomerTokenMetadata();
+        tokenDecimals = metadata.decimals;
+        tokenSymbol = metadata.symbol;
 
         addressElement.textContent =
             `Customer: ${activeWallet.address}`;
 
         walletStatus.textContent =
-            "Wallet connected to Sepolia.";
+            `Wallet connected to ${config.networkName}.`;
 
         connectButton.textContent = "Wallet connected";
+        disconnectButton.hidden = false;
 
         if (window.ethereum) {
             unsubscribe = subscribeToWalletEvents(
@@ -506,7 +509,7 @@ connectButton.addEventListener("click", async () => {
 
                     onChainChanged: () => {
                         clearWallet(
-                            "Network changed. Reconnect on Sepolia.",
+                            `Network changed. Reconnect on ${config.networkName}.`,
                         );
                     },
 
@@ -527,6 +530,9 @@ connectButton.addEventListener("click", async () => {
                 : "Unable to connect wallet.",
         );
     }
+});
+disconnectButton.addEventListener("click", () => {
+    clearWallet("Disconnected from PayLink.");
 });
 
 showTab("link");

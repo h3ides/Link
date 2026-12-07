@@ -129,7 +129,7 @@ app.innerHTML = `
                 PayLink
             </span>
 
-            <span>Sepolia testnet · Demonstration application</span>
+            <span>${import.meta.env.VITE_NETWORK_NAME} · Demonstration application</span>
         </footer>
     </div>
 `;

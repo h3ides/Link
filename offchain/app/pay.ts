@@ -12,10 +12,11 @@ import { createPublicConfig } from "../src/publicConfig.js";
 import {
     connectWallet,
     getConnectedWallet,
-    type WalletEventHandlers,
+    subscribeToWalletEvents,
 } from "../src/wallet.js";
 import { getInvoice, InvoiceStatus } from "../src/invoice.js";
 import { signPaymentAuthorization } from "../src/signer.js";
+import { loadTokenMetadata } from "../src/tokenMetadata.js";
 
 const config = createPublicConfig({
     RPC_URL: import.meta.env.VITE_RPC_URL,
@@ -26,6 +27,11 @@ const config = createPublicConfig({
         import.meta.env.VITE_PAYLINK_DEPLOYMENT_BLOCK,
      EXPLORER_TX_BASE_URL:
         import.meta.env.VITE_EXPLORER_TX_BASE_URL,
+    NETWORK_NAME: import.meta.env.VITE_NETWORK_NAME,
+    TOKEN_NAME: import.meta.env.VITE_TOKEN_NAME,
+    TOKEN_SYMBOL: import.meta.env.VITE_TOKEN_SYMBOL,
+    TOKEN_DECIMALS: import.meta.env.VITE_TOKEN_DECIMALS,
+    
 });
 
 const CUSTOMER_METADATA_KEY = "paylink-customer-metadata";
@@ -84,7 +90,9 @@ const ERC20_ABI = [
 let merchant: string;
 let invoiceAmount = 0n;
 let tokenDecimals = 0;
+let tokenSymbol = config.tokenSymbol;
 let activeWallet: Awaited<ReturnType<typeof connectWallet>> | undefined;
+let unsubscribe: (() => void) | undefined;
 let invoiceVerified = false;
 
 app.innerHTML = `
@@ -99,7 +107,7 @@ app.innerHTML = `
             <p>Merchant: <strong id="merchant-address"></strong></p>
             <p>Amount: <strong id="invoice-amount"></strong></p>
             <p>Description: <strong id="payment-description"></strong></p>
-            <p>Network: Sepolia (${config.chainId})</p>
+            <p>Network: ${config.networkName} (${config.chainId})</p>
         </section>
 
         <section id="receipt-section" hidden>
@@ -107,7 +115,7 @@ app.innerHTML = `
             <h3>Payment receipt</h3>
             <p><strong>Payment status: PAID</strong></p>
             <p>
-                This invoice has been settled successfully on Sepolia.
+                This invoice has been settled successfully on ${config.networkName}.
                 No further payment is required.
             </p>
         </section>
@@ -116,6 +124,9 @@ app.innerHTML = `
             <hr />
             <button id="connect-wallet" type="button">
                 Connect wallet
+            </button>
+            <button id="disconnect-wallet" type="button" hidden>
+                Disconnect wallet
             </button>
             <p id="wallet-status">Wallet not connected</p>
             <p id="customer-balance"></p>
@@ -166,6 +177,10 @@ const connectButton = document.querySelector<HTMLButtonElement>(
     "#connect-wallet",
 )!;
 
+const disconnectButton = document.querySelector<HTMLButtonElement>(
+    "#disconnect-wallet",
+)!;
+
 const walletStatus = document.querySelector<HTMLParagraphElement>(
     "#wallet-status",
 )!;
@@ -211,6 +226,56 @@ function showError(error: unknown): string {
         : "An unexpected error occurred";
 }
 
+function clearPaymentWallet(message: string): void {
+    unsubscribe?.();
+    unsubscribe = undefined;
+
+    activeWallet = undefined;
+
+    walletStatus.textContent = message;
+    balanceElement.textContent = "";
+    allowanceElement.textContent = "";
+
+    paymentSection.hidden = true;
+    payButton.disabled = true;
+    connectButton.disabled = false;
+    connectButton.textContent = "Connect wallet";
+
+    disconnectButton.hidden = true;
+}
+
+function watchWalletEvents(): void {
+    unsubscribe?.();
+    unsubscribe = undefined;
+
+    if (!window.ethereum) {
+        return;
+    }
+
+    unsubscribe = subscribeToWalletEvents(
+        window.ethereum,
+        {
+            onAccountsChanged: (accounts) => {
+                clearPaymentWallet(
+                    accounts.length === 0
+                        ? "Wallet disconnected."
+                        : "Wallet account changed. Reconnect to continue.",
+                );
+            },
+
+            onChainChanged: () => {
+                clearPaymentWallet(
+                    `Network changed. Reconnect on ${config.networkName}.`,
+                );
+            },
+
+            onDisconnect: () => {
+                clearPaymentWallet("Wallet disconnected.");
+            },
+        },
+    );
+}
+
 async function loadInvoice(): Promise<void> {
     if (!merchantParam || !invoiceId || !description) {
         throw new Error(
@@ -224,7 +289,7 @@ async function loadInvoice(): Promise<void> {
         throw new Error("Invalid invoice ID in payment link");
     }
 
-    // Retrieve the authoritative invoice state from Sepolia.
+    // Retrieve the authoritative invoice state from Network.
     const invoice = await getInvoice(
         readProvider,
         config.payLinkAddress,
@@ -250,7 +315,7 @@ async function loadInvoice(): Promise<void> {
     const latestBlock = await readProvider.getBlock("latest");
 
     if (!latestBlock) {
-        throw new Error("Could not read the latest Sepolia block");
+        throw new Error(`Could not read the latest ${config.networkName} block`);
     }
 
     if (
@@ -280,28 +345,26 @@ async function loadInvoice(): Promise<void> {
         description,
     );
 
-    // Read and validate payment token decimals.
-    const decimals = Number(
-        await tokenReader.getFunction("decimals").staticCall(),
+
+    const metadata = await loadTokenMetadata(
+        config.tokenAddress,
+        readProvider,
+        {
+            name: config.tokenName,
+            symbol: config.tokenSymbol,
+            decimals: config.tokenDecimals,
+        },
     );
 
-    if (
-        !Number.isInteger(decimals) ||
-        decimals < 0 ||
-        decimals > 255
-    ) {
-        throw new Error("Invalid payment token decimals");
-    }
-
-
-
     invoiceAmount = invoice.amount;
-    tokenDecimals = decimals;
+    tokenDecimals = metadata.decimals;
+    tokenSymbol = metadata.symbol;
     invoiceVerified = !isPaid;
+
 
     merchantElement.textContent = invoice.merchant;
     amountElement.textContent =
-        `${formatUnits(invoice.amount, decimals)} mUSD`;
+        `${formatUnits(invoice.amount, tokenDecimals)} ${tokenSymbol}`
     descriptionElement.textContent = description;
 
     invoiceDetails.hidden = false;
@@ -320,7 +383,7 @@ async function loadInvoice(): Promise<void> {
     receiptSection.hidden = true;
     walletSection.hidden = false;
 
-    pageStatus.textContent = "Invoice verified on Sepolia.";
+    pageStatus.textContent = `Invoice verified on ${config.networkName}.`;
     //
     // Reuse an already-authorized wallet, if one exists.
     try {
@@ -330,7 +393,12 @@ async function loadInvoice(): Promise<void> {
             walletStatus.textContent =
                 `Connected: ${activeWallet.address}`;
 
+            connectButton.textContent = "Reconnect wallet";
+            disconnectButton.hidden = false;
+
             paymentSection.hidden = false;
+
+            watchWalletEvents();
 
             await refreshCustomerFunds();
         }
@@ -358,10 +426,10 @@ async function refreshCustomerFunds(): Promise<void> {
     ]);
 
     balanceElement.textContent =
-        `Token balance: ${formatUnits(balance, tokenDecimals)} mUSD`;
+        `Token balance: ${formatUnits(balance, tokenDecimals)} ${tokenSymbol}`
 
     allowanceElement.textContent =
-        `Current allowance: ${formatUnits(allowance, tokenDecimals)} mUSD`;
+        `Current allowance: ${formatUnits(allowance, tokenDecimals)} ${tokenSymbol}`
 
     if (balance < invoiceAmount) {
         payButton.disabled = true;
@@ -383,6 +451,10 @@ connectButton.addEventListener("click", async () => {
 
     try {
         activeWallet = await connectWallet(config);
+        connectButton.textContent = "Reconnect wallet";
+        disconnectButton.hidden = false;
+
+        watchWalletEvents();
 
         walletStatus.textContent =
             `Connected: ${activeWallet.address}`;
@@ -397,6 +469,9 @@ connectButton.addEventListener("click", async () => {
         connectButton.disabled = false;
     }
 });
+disconnectButton.addEventListener("click", () => {
+    clearPaymentWallet("Disconnected from PayLink.");
+});
 
 payButton.addEventListener("click", async () => {
     if (!activeWallet || !invoiceVerified || !merchant || !invoiceId) {
@@ -407,6 +482,7 @@ payButton.addEventListener("click", async () => {
 
     payButton.disabled = true;
     connectButton.disabled = true;
+    disconnectButton.disabled = true;
     transactionElement.textContent = "";
 
     try {
@@ -528,7 +604,9 @@ payButton.addEventListener("click", async () => {
         // The relayer key stays on the server. Only the authorization
         // and customer signature are sent from this browser.
         paymentStatus.textContent = "Submitting payment...";
-
+        const apiBaseUrl =
+            (import.meta.env.VITE_API_BASE_URL?.trim() || "")
+                .replace(/\/+$/, "");
         const response = await fetch("/api/settle", {
             method: "POST",
             headers: {
@@ -561,7 +639,7 @@ payButton.addEventListener("click", async () => {
         transactionElement.textContent =
             `Settlement transaction: ${result.transactionHash}`;
 
-        // Verify the invoice state directly from Sepolia.
+        // Verify the invoice state directly from Network.
         paymentStatus.textContent =
             "Transaction confirmed. Verifying settlement...";
 
@@ -579,7 +657,7 @@ payButton.addEventListener("click", async () => {
         }
 
         paymentStatus.textContent =
-            "Payment successful. The invoice is marked Paid on Sepolia.";
+            `Payment successful. The invoice is marked Paid on ${config.networkName}.`;
 
         payButton.textContent = "Payment complete";
     } catch (error) {
@@ -592,7 +670,7 @@ payButton.addEventListener("click", async () => {
         }
     } finally {
         connectButton.disabled = false;
-
+        disconnectButton.disabled = false;
         if (payButton.textContent !== "Payment complete") {
             payButton.disabled = false;
         }

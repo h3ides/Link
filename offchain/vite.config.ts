@@ -2,6 +2,7 @@
 import { defineConfig, loadEnv } from "vite";
 
 
+
 export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, "..", "");
 
@@ -31,6 +32,17 @@ export default defineConfig(({ mode }) => {
                 JSON.stringify(required("PAYLINK_DEPLOYMENT_BLOCK")),
             "import.meta.env.VITE_EXPLORER_TX_BASE_URL":
                 JSON.stringify(required("EXPLORER_TX_BASE_URL")),
+            "import.meta.env.VITE_NETWORK_NAME":
+                JSON.stringify(required("NETWORK_NAME")),  
+            "import.meta.env.VITE_TOKEN_NAME":
+                JSON.stringify(env.TOKEN_NAME?.trim() || "Payment token"),
+            "import.meta.env.VITE_TOKEN_SYMBOL":
+                JSON.stringify(env.TOKEN_SYMBOL?.trim() || "TOKEN"),
+            "import.meta.env.VITE_TOKEN_DECIMALS":
+                JSON.stringify(env.TOKEN_DECIMALS?.trim() || "18"),  
+            "import.meta.env.VITE_API_BASE_URL":
+                JSON.stringify(env.VITE_API_BASE_URL?.trim() || ""),               
+
 
         },
 

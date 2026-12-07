@@ -18,6 +18,7 @@ import {
 import { createInvoice,cancelInvoice } from "../src/invoiceWriter.js";
 import { getInvoice, InvoiceStatus } from "../src/invoice.js";
 import { getMerchantInvoices } from "../src/invoiceHistory.js";
+import { loadTokenMetadata } from "../src/tokenMetadata.js";
 
 const config = createPublicConfig({
     RPC_URL: import.meta.env.VITE_RPC_URL,
@@ -26,6 +27,10 @@ const config = createPublicConfig({
     TOKEN_ADDRESS: import.meta.env.VITE_TOKEN_ADDRESS,
     PAYLINK_DEPLOYMENT_BLOCK:import.meta.env.VITE_PAYLINK_DEPLOYMENT_BLOCK,
     EXPLORER_TX_BASE_URL:import.meta.env.VITE_EXPLORER_TX_BASE_URL,
+    NETWORK_NAME: import.meta.env.VITE_NETWORK_NAME,
+    TOKEN_NAME: import.meta.env.VITE_TOKEN_NAME,
+    TOKEN_SYMBOL: import.meta.env.VITE_TOKEN_SYMBOL,
+    TOKEN_DECIMALS: import.meta.env.VITE_TOKEN_DECIMALS,    
 
 });
 const readProvider = new JsonRpcProvider(
@@ -44,11 +49,14 @@ app.innerHTML = `
         <h1>PayLink</h1>
         <h2>Merchant dashboard</h2>
 
-        <p>Network: Sepolia (${config.chainId})</p>
+        <p>Network: ${config.networkName} (${config.chainId})</p>
 
 
         <button id="connect-wallet" type="button">
             Connect wallet
+        </button>
+        <button id="disconnect-wallet" type="button" hidden>
+            Disconnect wallet
         </button>
 
         <p id="wallet-status">Wallet not connected</p>
@@ -134,6 +142,11 @@ app.innerHTML = `
 const connectButton =
     document.querySelector<HTMLButtonElement>("#connect-wallet")!;
 
+const disconnectButton =
+    document.querySelector<HTMLButtonElement>(
+        "#disconnect-wallet",
+    )!;
+
 const statusElement =
     document.querySelector<HTMLParagraphElement>("#wallet-status")!;
 
@@ -189,6 +202,9 @@ let activeWallet:
     Awaited<ReturnType<typeof connectWallet>> | undefined;
 
 let tokenDecimals: number | undefined;
+let tokenSymbol = config.tokenSymbol;
+let tokenName = config.tokenName;
+
 
 let unsubscribe: (() => void) | undefined;
 
@@ -200,7 +216,7 @@ function localDateTimeValue(date: Date): string {
     return localDate.toISOString().slice(0, 16);
 }
 
-function clearConnection(message: string) {
+function clearConnection(message: string): void {
     unsubscribe?.();
     unsubscribe = undefined;
 
@@ -212,34 +228,24 @@ function clearConnection(message: string) {
 
     connectButton.disabled = false;
     connectButton.textContent = "Connect wallet";
+    disconnectButton.hidden = true;
 
     statusElement.textContent = message;
 }
 
-async function loadTokenDecimals(
+
+async function loadMerchantTokenMetadata(
     provider: Awaited<ReturnType<typeof connectWallet>>["provider"],
-): Promise<number> {
-    const token = new Contract(
+) {
+    return loadTokenMetadata(
         config.tokenAddress,
-        ERC20_ABI,
         provider,
+        {
+            name: config.tokenName,
+            symbol: config.tokenSymbol,
+            decimals: config.tokenDecimals,
+        },
     );
-
-    const result = await token
-        .getFunction("decimals")
-        .staticCall();
-
-    const decimals = Number(result);
-
-    if (
-        !Number.isInteger(decimals) ||
-        decimals < 0 ||
-        decimals > 255
-    ) {
-        throw new Error("Invalid token decimals returned");
-    }
-
-    return decimals;
 }
 ///
 // const invoiceDescriptions = new Map<string, string>();
@@ -315,9 +321,7 @@ async function refreshInvoiceHistory(): Promise<void> {
         for (const item of invoices) {
             const row = document.createElement("tr");
 
-            // const description =
-            //     invoiceDescriptions.get(item.invoiceId) ??
-            //     "Not stored on-chain";
+            
 
             const metadata =
                 invoiceMetadata[item.invoiceId.toLowerCase()];
@@ -328,7 +332,7 @@ async function refreshInvoiceHistory(): Promise<void> {
             const values = [
                 `${item.invoiceId.slice(0, 10)}...`,
                 description,
-                `${formatUnits(item.invoice.amount, tokenDecimals)} tokens`,
+                `${formatUnits(item.invoice.amount, tokenDecimals)} ${tokenSymbol}`,
                 new Date(item.createdAt * 1000).toLocaleString(),
                 new Date(
                     Number(item.invoice.expiry) * 1000,
@@ -377,11 +381,7 @@ async function refreshInvoiceHistory(): Promise<void> {
             transactionLink.rel = "noopener noreferrer";
 
 
-            // transactionCell.appendChild(transactionLink);
-            // row.appendChild(transactionCell);
-
-            // historyBody.appendChild(row);
-
+            
             ///
             transactionCell.appendChild(transactionLink);
             row.appendChild(transactionCell);
@@ -438,7 +438,7 @@ async function refreshInvoiceHistory(): Promise<void> {
                             },
                         );
 
-                        // Verify the confirmed transaction against Sepolia.
+                        // Verify the confirmed transaction against Network.
                         const updatedInvoice = await getInvoice(
                             readProvider,
                             config.payLinkAddress,
@@ -495,18 +495,21 @@ connectButton.addEventListener("click", async () => {
     try {
         const wallet = await connectWallet(config);
 
-        const decimals = await loadTokenDecimals(wallet.provider);
+        const metadata = await loadMerchantTokenMetadata(wallet.provider);
 
         activeWallet = wallet;
-        tokenDecimals = decimals;
+        tokenDecimals = metadata.decimals;
+        tokenSymbol = metadata.symbol;
+        tokenName = metadata.name;
 
         addressElement.textContent =
             `Merchant address: ${wallet.address}`;
 
         statusElement.textContent = "Wallet connected";
+        
 
         decimalsElement.textContent =
-            `Payment token decimals: ${decimals}`;
+            `Payment token: ${tokenName} (${tokenSymbol})`
 
         expiryInput.value = localDateTimeValue(
             new Date(Date.now() + 24 * 60 * 60 * 1000),
@@ -515,6 +518,7 @@ connectButton.addEventListener("click", async () => {
         invoiceSection.hidden = false;
 
         connectButton.textContent = "Reconnect wallet";
+        disconnectButton.hidden = false;
         await refreshInvoiceHistory();
 
         unsubscribe?.();
@@ -551,6 +555,9 @@ connectButton.addEventListener("click", async () => {
 
         connectButton.disabled = false;
     }
+});
+disconnectButton.addEventListener("click", () => {
+    clearConnection("Disconnected from PayLink.");
 });
 
 invoiceForm.addEventListener("submit", async (event) => {
